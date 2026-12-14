@@ -77,7 +77,7 @@ probe_once() {
   # notifications too, and a file-wide grep reported their short text and
   # Samsung extras as ours. A record starts at its own header line in the
   # posted list, whose pkg= must be this package exactly, and runs to the next
-  # record or section header (two spaces in). Not by indentation: a multi-line
+  # record or section heading (at most two spaces in). Not by indentation: a multi-line
   # text extra carries on at column 0. Of several, the first the OS promoted wins.
   local ours flags short keys reckey
   ours="$(PKG="$PKG" awk '
@@ -92,11 +92,14 @@ probe_once() {
     { gsub(/\r/, "") }
     # Inside an extras block a text value prints verbatim, line breaks and all,
     # so nothing there is a heading or a record header, whosever it is.
-    inExtras { if ($0 ~ /^[ \t]+\}[ \t]*$/) inExtras = 0; if (mine && !public) rec = rec $0 "\n"; next }
-    /^[ \t]+extras=\{[ \t]*$/ { inExtras = 1 }
+    # The block ends at a brace as deep as its extras={ line, not at any brace.
+    inExtras { if ($0 == closer) inExtras = 0; if (mine && !public) rec = rec $0 "\n"; next }
+    /^[ \t]+extras=\{[ \t]*$/ { inExtras = 1; closer = $0; sub(/extras=\{.*/, "}", closer) }
     # Only the posted list: "Enqueued Notification List" and the archives hold
     # records that are not showing.
-    /^  [^ \t]/ { flush(); posted = ($0 ~ /^  Notification List:/); next }
+    # A heading sits at most two spaces in (AOSP prints the posted list one
+    # space in, One UI two); records and their fields sit deeper.
+    /^ {0,2}[^ \t]/ && !/^[ \t]*NotificationRecord\(0x/ { flush(); posted = ($0 ~ /^ {0,2}Notification List:/); next }
     posted && match($0, /^[ \t]*NotificationRecord\(0x[0-9a-f]+: pkg=/) {
       flush()
       split(substr($0, RSTART + RLENGTH), a, " ")
