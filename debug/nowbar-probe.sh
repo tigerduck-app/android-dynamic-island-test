@@ -73,10 +73,17 @@ probe_once() {
     "$(grep -oE 'POST_PROMOTED_NOTIFICATIONS: granted=[a-z]+' <<<"$pkgdump" | head -1)"
 
   hdr "Our notification"
-  local flags short keys
-  flags="$(grep -o "pkg=$PKG.*flags=[A-Za-z_|]*" "$notif" | grep -oE 'flags=[A-Za-z_|]*' | head -1 || true)"
-  short="$(grep -oE 'android\.shortCriticalText=String \([^)]*\)' "$notif" | head -1 || true)"
-  keys="$(grep -oE 'android\.ongoingActivityNoti\.[A-Za-z.]+' "$notif" | sort -u | tr '\n' ' ' || true)"
+  # Only this package's record. On a phone in daily use other apps post ongoing
+  # notifications too, and a file-wide grep reported their short text and
+  # Samsung extras as ours.
+  local ours flags short keys
+  ours="$(awk -v pkg="pkg=$PKG " '
+    /NotificationRecord\(/ { if (found) exit; if (index($0, pkg)) found = 1 }
+    found { print }
+  ' "$notif")"
+  flags="$(grep -o "pkg=$PKG.*flags=[A-Za-z_|]*" <<<"$ours" | grep -oE 'flags=[A-Za-z_|]*' | head -1 || true)"
+  short="$(grep -oE 'android\.shortCriticalText=String \([^)]*\)' <<<"$ours" | head -1 || true)"
+  keys="$(grep -oE 'android\.ongoingActivityNoti\.[A-Za-z.]+' <<<"$ours" | sort -u | tr '\n' ' ' || true)"
   kv "posted" "$( [[ -n "$flags" ]] && echo yes || echo NO )"
   kv "flags" "${flags#flags=}"
   kv "FLAG_PROMOTED_ONGOING" "$( [[ "$flags" == *PROMOTED_ONGOING* ]] && echo yes || echo no )"
@@ -84,7 +91,7 @@ probe_once() {
   kv "ongoingActivityNoti keys" "${keys:-none}"
 
   # --- Samsung lane -------------------------------------------------------
-  local lane="" block=""
+  local lane="" block="" entry=""
   if [[ -n "$oneui" ]] || grep -q "OngoingActivityController" "$sysui"; then
     hdr "Samsung Now Bar (即時通知)"
     block="$(sed -n '/Showing list/,/Ongoing Activity History/p' "$sysui" || true)"
@@ -95,9 +102,17 @@ probe_once() {
       /Pending list/ { cur="Pending" }
       index($0, pkg) { print cur; exit }
     ' <<<"$block")"
+    # This package's entry alone: each starts at its appName line, and the
+    # first promoted/style in the block can be another app's.
+    entry="$(awk -v pkg="|$PKG|" '
+      /appName :/ { if (mine) { printf "%s", buf; done = 1; exit } buf = "" }
+      { buf = buf $0 "\n" }
+      /key :/ && index($0, pkg) { mine = 1 }
+      END { if (mine && !done) printf "%s", buf }
+    ' <<<"$block")"
     kv "list membership" "${lane:-not in any list}"
-    kv "promoted (isPromotedState)" "$(grep -oE 'promoted : [a-z]+' <<<"$block" | head -1 | awk '{print $3}')"
-    kv "style" "$(grep -oE 'style : [0-9]+' <<<"$block" | head -1 | awk '{print $3}')"
+    kv "promoted (isPromotedState)" "$(grep -oE 'promoted : [a-z]+' <<<"$entry" | head -1 | awk '{print $3}')"
+    kv "style" "$(grep -oE 'style : [0-9]+' <<<"$entry" | head -1 | awk '{print $3}')"
     kv "now_bar_enabled" "$(ash "$SERIAL" 'settings get system now_bar_enabled')"
     kv "app allowlist key" \
       "$(ash "$SERIAL" "settings get system key_now_bar_$(tr '.' '_' <<<"$PKG")")"
@@ -121,6 +136,10 @@ probe_once() {
   kv "aod_promoted_notification_frame" "$aodvis"
   kv "status-bar chip width" \
     "$(grep -oE 'ongoing_activity_chip_primary\}, w:[0-9]+' "$sysui" | head -1 | cut -d: -f2)"
+  # One UI 9 leaves the primary chip view at 0 and draws in its container, so
+  # read that too. Neither is per app: the chip may be another app's.
+  kv "chip container width (One UI 9)" \
+    "$(grep -oE 'ongoing_activity_chip_container\}, w:[0-9]+' "$sysui" | head -1 | cut -d: -f2)"
   kv "mHasPrimaryOngoingActivity" "$(grep -oE 'mHasPrimaryOngoingActivity=[a-z]+' "$sysui" | head -1 | cut -d= -f2)"
 
   # --- verdict ------------------------------------------------------------
@@ -143,7 +162,7 @@ probe_once() {
     echo "  SHOWING in Samsung's Now Bar. This is the working state."
   elif [[ -n "$lane" ]]; then
     local prom
-    prom="$(grep -oE 'promoted : [a-z]+' <<<"$block" | head -1 | awk '{print $3}')"
+    prom="$(grep -oE 'promoted : [a-z]+' <<<"$entry" | head -1 | awk '{print $3}')"
     echo "  In Samsung's $lane list (promoted=$prom), not Showing."
     if [[ "$prom" == "true" ]]; then
       echo "  promoted=true means the bypass worked — this is a display-state issue,"
@@ -154,6 +173,9 @@ probe_once() {
       echo "  android.ongoingActivityNoti.automation=true — any ongoingActivityNoti.style"
       echo "  >= 1 forces mIsRon=false and cancels it."
     fi
+  elif [[ -n "$oneui" ]]; then
+    echo "  Promoted by the OS, but in no Now Bar list: One UI keeps a plain AOSP"
+    echo "  Live Update out of the Now Bar. Re-post with ./debug/install.sh --samsung --home"
   else
     echo "  Promoted by the OS. No Samsung Now Bar on this device, so the AOSP"
     echo "  status-bar chip is the surface to look for (next to the clock)."
