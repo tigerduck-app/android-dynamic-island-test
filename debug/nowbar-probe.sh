@@ -86,10 +86,14 @@ probe_once() {
         if (chosen == "" && promoted) chosen = rec
         else if (first == "") first = rec
       }
-      rec = ""; promoted = 0; mine = 0; flagsSeen = 0
+      rec = ""; promoted = 0; mine = 0; flagsSeen = 0; public = 0
     }
     BEGIN { pkg = ENVIRON["PKG"] }
     { gsub(/\r/, "") }
+    # Inside an extras block a text value prints verbatim, line breaks and all,
+    # so nothing there is a heading or a record header, whosever it is.
+    inExtras { if ($0 ~ /^[ \t]+\}[ \t]*$/) inExtras = 0; if (mine && !public) rec = rec $0 "\n"; next }
+    /^[ \t]+extras=\{[ \t]*$/ { inExtras = 1 }
     # Only the posted list: "Enqueued Notification List" and the archives hold
     # records that are not showing.
     /^  [^ \t]/ { flush(); posted = ($0 ~ /^  Notification List:/); next }
@@ -98,7 +102,9 @@ probe_once() {
       split(substr($0, RSTART + RLENGTH), a, " ")
       mine = (a[1] == pkg)
     }
-    mine {
+    # The lock-screen version follows; its extras are not the posted ones.
+    mine && /^[ \t]+publicNotification=/ { public = 1 }
+    mine && !public {
       rec = rec $0 "\n"
       # The record'"'"'s own flags line comes before its extras; a text extra
       # that happens to read flags=... must not count.
