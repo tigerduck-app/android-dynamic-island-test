@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -52,6 +53,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import app.tigerduck.liveupdates.BackgroundSupport
+import app.tigerduck.liveupdates.DeviceSkin
+import app.tigerduck.liveupdates.LiveUpdateSupport
+import app.tigerduck.liveupdates.LiveUpdates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,6 +65,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -114,6 +120,9 @@ class MainActivity : ComponentActivity() {
         //                    that can exist pre-Android-16; try this on One UI 7)
         // auto_countdown, auto_superx, auto_focus, auto_oplus -> a countdown
         //                    posted once; see VendorIslandLanes.kt
+        // auto_library  -> the same countdown through live-updates-compat, under
+        //                    its own id; see LibraryLane.kt
+        val autoLibrary = intent?.getBooleanExtra("auto_library", false) == true
         val autoMode = when {
             intent?.getBooleanExtra("auto_countdown", false) == true -> MODE_COUNTDOWN
             intent?.getBooleanExtra("auto_superx", false) == true -> MODE_SUPERX
@@ -130,7 +139,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    IslandCheckScreen(autoMode = autoMode)
+                    IslandCheckScreen(autoMode = autoMode, autoLibrary = autoLibrary)
                 }
             }
         }
@@ -138,7 +147,8 @@ class MainActivity : ComponentActivity() {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Device info — OEM guesswork, explicitly labelled as such
+// 1. Device info — live-updates-compat's DeviceSkin, plus the one raw
+//    property it does not keep
 // ---------------------------------------------------------------------------
 
 /**
@@ -159,68 +169,91 @@ private fun systemProperty(key: String): String? = try {
 }?.takeIf { it.isNotBlank() }
 
 /**
- * Best-guess OEM island branding, from the manufacturer string alone.
+ * The island's marketing name, from DeviceSkin's vendor families.
  * UI copy only — never a capability signal. The real gate is
  * canPostPromotedNotifications() in section 2.
  */
-private fun islandBrand(manufacturer: String): String {
-    val m = manufacturer.lowercase()
-    return when {
-        m.contains("samsung") -> "Now Bar"
-        m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") -> "Hyper Island"
-        m.contains("oppo") || m.contains("oneplus") || m.contains("realme") -> "Live Space"
-        m.contains("vivo") || m.contains("iqoo") -> "Atomic Island"
-        m.contains("honor") -> "Magic Capsule"
-        else -> "Stock Live Updates"
-    }
+private fun islandBrand(skin: DeviceSkin): String = when {
+    skin.isSamsung -> "Now Bar"
+    skin.isXiaomi -> "Hyper Island"
+    skin.isOplus -> "Live Space"
+    skin.isVivo -> "Atomic Island"
+    skin.isHonor -> "Magic Capsule"
+    else -> "Stock Live Updates"
 }
 
-/** The OEM version property for this manufacturer, with the documented fallbacks. */
-private fun oemVersionProperty(manufacturer: String): Pair<String, String?>? {
-    val m = manufacturer.lowercase()
-    return when {
-        m.contains("samsung") ->
-            "ro.build.version.oneui" to systemProperty("ro.build.version.oneui")
+/**
+ * The skin's version as its own Settings page shows it, read raw.
+ *
+ * DeviceSkin keeps only the version numbers its decisions read: One UI's
+ * packed code, HyperOS's code, and vivo's ROM version (7.0 on OriginOS 6). It
+ * has none at all for ColorOS or MagicOS. These marketed strings tell one
+ * build from another in a report from a phone (ColorOS 16.0.5 from 16.0.10,
+ * MIUI from HyperOS), so IslandCheck still reads them itself. Samsung has
+ * none here: DeviceSkin's oneUiVersion is the whole answer.
+ */
+private fun marketedVersionProperty(skin: DeviceSkin): Pair<String, String?>? = when {
+    // `ro.mi.os.version.name` is OS3.0 on HyperOS 3. On MIUI it is absent,
+    // and so is DeviceSkin's hyperOsVersion; the MIUI name says which MIUI.
+    skin.isXiaomi ->
+        "ro.mi.os.version.name / ro.miui.ui.version.name" to
+                (systemProperty("ro.mi.os.version.name")
+                    ?: systemProperty("ro.miui.ui.version.name"))
 
-        m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") ->
-            "ro.mi.os.version.name / ro.miui.ui.version.name" to
-                    (systemProperty("ro.mi.os.version.name")
-                        ?: systemProperty("ro.miui.ui.version.name"))
+    // `oplusrom` holds only the major version: V16.0.0 on a Reno 11 whose
+    // Settings says ColorOS 16.0.5. `.display` is the string Settings shows.
+    skin.isOplus ->
+        "ro.build.version.oplusrom.display / ro.build.version.oplusrom / " +
+                "ro.build.version.opporom" to
+                (systemProperty("ro.build.version.oplusrom.display")
+                    ?: systemProperty("ro.build.version.oplusrom")
+                    ?: systemProperty("ro.build.version.opporom"))
 
-        // `oplusrom` holds only the major version: V16.0.0 on a Reno 11 whose
-        // Settings says ColorOS 16.0.5. `.display` is the string Settings shows.
-        m.contains("oppo") || m.contains("oneplus") || m.contains("realme") ->
-            "ro.build.version.oplusrom.display / ro.build.version.oplusrom / " +
-                    "ro.build.version.opporom" to
-                    (systemProperty("ro.build.version.oplusrom.display")
-                        ?: systemProperty("ro.build.version.oplusrom")
-                        ?: systemProperty("ro.build.version.opporom"))
+    // DeviceSkin's vivoOsVersion reads 7.0 on a V60 Lite running OriginOS 6,
+    // so it is not the marketed version. `.build.display.id` is ("OriginOS 6").
+    skin.isVivo ->
+        "ro.vivo.os.build.display.id" to systemProperty("ro.vivo.os.build.display.id")
 
-        // ro.vivo.os.version reads 7.0 on a V60 Lite running OriginOS 6, so it
-        // is not the marketed version. `.build.display.id` is ("OriginOS 6").
-        m.contains("vivo") || m.contains("iqoo") ->
-            "ro.vivo.os.build.display.id / ro.vivo.os.version" to
-                    (systemProperty("ro.vivo.os.build.display.id")
-                        ?: systemProperty("ro.vivo.os.version"))
+    // MagicOS_10.0.0 on an X6d 5G. The build number (10.0.0.193) is only
+    // in ro.build.display.id, alongside the model code.
+    skin.isHonor ->
+        "ro.build.version.magic" to systemProperty("ro.build.version.magic")
 
-        // MagicOS_10.0.0 on an X6d 5G. The build number (10.0.0.193) is only
-        // in ro.build.display.id, alongside the model code.
-        m.contains("honor") ->
-            "ro.build.version.magic" to systemProperty("ro.build.version.magic")
-
-        else -> null
-    }
+    else -> null
 }
 
 /**
  * Samsung encodes One UI as a packed integer: 80500 -> 8.5.0.
  * The encoding itself is undocumented; this is best-effort decoration only.
  */
-private fun prettyOneUi(raw: String?): String? {
-    val n = raw?.toIntOrNull() ?: return null
-    if (n < 10000) return null
-    return "${n / 10000}.${(n / 100) % 100}.${n % 100}"
+private fun prettyOneUi(code: Int): String? {
+    if (code < 10000) return null
+    return "${code / 10000}.${(code / 100) % 100}.${code % 100}"
 }
+
+/** DeviceSkin's inputs, under the library's own names. */
+private fun skinInputs(skin: DeviceSkin): List<Pair<String, String>> = listOf(
+    "oneUiVersion" to (skin.oneUiVersion?.let { code ->
+        prettyOneUi(code)?.let { "$code (One UI $it)" } ?: "$code"
+    } ?: "null"),
+    "hyperOsVersion" to skin.hyperOsVersion.toString(),
+    "vivoOverseas" to skin.vivoOverseas.toString(),
+    "vivoOsVersion" to skin.vivoOsVersion.toString(),
+)
+
+/** What DeviceSkin decides from those inputs: the table behind every post the library makes. */
+private fun skinFlags(skin: DeviceSkin): List<Pair<String, String>> = listOf(
+    "hasChip" to skin.hasChip,
+    "chipShowsStaticText" to skin.chipShowsStaticText,
+    "islandRunsSuperXCountdown" to skin.islandRunsSuperXCountdown,
+    "cardHidesTextBehindClock" to skin.cardHidesTextBehindClock,
+    "statusBarKeepsColoredSmallIcon" to skin.statusBarKeepsColoredSmallIcon,
+    "islandWhitensVectorSmallIcon" to skin.islandWhitensVectorSmallIcon,
+    "islandGraysNonBitmapSmallIcon" to skin.islandGraysNonBitmapSmallIcon,
+    "shadeShowsAppIcon" to skin.shadeShowsAppIcon,
+    "batteryManagerHoldsBackground" to skin.batteryManagerHoldsBackground,
+    "promotionSettingsHighlightKey" to skin.promotionSettingsHighlightKey,
+).map { (name, value) -> name to value.toString() }
 
 /**
  * Reads a Settings.System key. Reads need no permission (writes would need
@@ -299,6 +332,25 @@ private data class Status(
     val promotable: Boolean?,
     /** Did the OS actually SET the promoted flag on it? The strongest signal. */
     val promotedByOs: Boolean?,
+    /**
+     * live-updates-compat's verdict: DeviceSkin's table over the same
+     * canPostPromotedNotifications(). It, not IslandCheck, decides whether a
+     * false is a switch the user can turn on or a phone with no chip at all.
+     */
+    val liveUpdateSupport: LiveUpdateSupport,
+    /** live-updates-compat's verdict on whether the app may run in the background. */
+    val backgroundSupport: BackgroundSupport,
+    /** The Library lane's post, read back from the shade; null when it is not up. */
+    val libraryPost: LibraryPost?,
+)
+
+/** What the shade holds for the Library lane, which shows the path the library took. */
+private data class LibraryPost(
+    /** The library posts vivo's SuperX countdown under a tag; every other path has none. */
+    val tag: String?,
+    val promotedByOs: Boolean?,
+    /** Where the skin shows the minutes as text; the library redraws it each minute. */
+    val shortCriticalText: String?,
 )
 
 private fun readStatus(context: Context): Status {
@@ -332,6 +384,11 @@ private fun readStatus(context: Context): Status {
         null
     }
 
+    // Kept as raw readouts beside the library's verdict: live-updates-compat
+    // exposes neither the permission grant nor the app-op, and the app-op is
+    // what showed ColorOS's per-app switch (see the README). On a phone where
+    // the verdict looks wrong, these say which way.
+    //
     // There is no public OPSTR constant for this op, so it is named directly.
     // unsafeCheckOpNoThrow throws IllegalArgumentException on a build that
     // does not know the op, which reads as null. MODE_DEFAULT hands the
@@ -357,12 +414,13 @@ private fun readStatus(context: Context): Status {
         null
     }
 
-    // Read our own notification back out of the shade.
-    val sbn = try {
-        nmc.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID }
+    // Read our own notifications back out of the shade.
+    val active = try {
+        nmc.activeNotifications
     } catch (_: Exception) {
-        null
+        emptyList()
     }
+    val sbn = active.firstOrNull { it.id == NOTIFICATION_ID }
 
     // Public API: the platform's own verdict on whether this notification
     // qualifies for promotion (ongoing + title + eligible style + not
@@ -382,8 +440,28 @@ private fun readStatus(context: Context): Status {
         null
     }
 
+    // The Library lane's post, under whichever tag the library chose.
+    val libraryPost = active.firstOrNull { it.id == LIBRARY_NOTIFICATION_ID }?.let { post ->
+        LibraryPost(
+            tag = post.tag,
+            promotedByOs = if (api16) {
+                (post.notification.flags and Notification.FLAG_PROMOTED_ONGOING) != 0
+            } else {
+                null
+            },
+            // The extra's constant is hidden, so it is named directly.
+            shortCriticalText = post.notification.extras
+                .getCharSequence("android.shortCriticalText")?.toString(),
+        )
+    }
+
+    // Both are cheap (the skin is read once per process), so they are polled
+    // with the rest and follow a switch the user flips in settings.
     return Status(
         granted, canPost, promotedPerm, promotedAppOp, sbn != null, promotable, promotedByOs,
+        liveUpdateSupport = LiveUpdates.support(context),
+        backgroundSupport = LiveUpdates.backgroundSupport(context),
+        libraryPost = libraryPost,
     )
 }
 
@@ -597,21 +675,18 @@ private fun cancelTest(context: Context) {
  * install and not requestable via ActivityResultContracts. The per-app switch
  * on this screen sets the `android:post_promoted_notifications` app-op, and
  * the only way to turn it on is the system settings screen, so deep-link
- * there. ColorOS 16.0.5 ships it off for every third-party app. Not every
- * build ships that screen, hence the fallback.
+ * there. ColorOS 16.0.5 ships it off for every third-party app.
+ *
+ * The intents are live-updates-compat's, which on ColorOS also name the switch
+ * to highlight. Not every build ships the promotion screen (MagicOS 10 has
+ * none), hence the fallback to the app's notification page.
  */
 private fun openPromotionSettings(context: Context) {
     val candidates = buildList {
         if (Build.VERSION.SDK_INT >= API_16) {
-            add(
-                Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            )
+            add(LiveUpdates.promotionSettingsIntent(context))
         }
-        add(
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        )
+        add(LiveUpdates.notificationSettingsIntent(context))
     }
     for (intent in candidates) {
         try {
@@ -620,6 +695,19 @@ private fun openPromotionSettings(context: Context) {
         } catch (_: Exception) {
             // Try the next one.
         }
+    }
+}
+
+/**
+ * App info, with its battery row highlighted, through live-updates-compat:
+ * the nearest page to vivo's and ColorOS's background switch that another
+ * app may open. Started from the activity, so the page opens fresh and pulses.
+ */
+private fun openBackgroundSettings(context: Context) {
+    try {
+        context.startActivity(LiveUpdates.backgroundSettingsIntent(context))
+    } catch (_: Exception) {
+        // No App info page to open; nothing else would do.
     }
 }
 
@@ -755,7 +843,7 @@ private fun TriStateRow(label: String, value: Boolean?, trueText: String, falseT
 }
 
 @Composable
-fun IslandCheckScreen(autoMode: String? = null) {
+fun IslandCheckScreen(autoMode: String? = null, autoLibrary: Boolean = false) {
     val context = LocalContext.current
 
     // ---- Poll loop. Satisfies the spec's "poll/observe whether the
@@ -799,16 +887,26 @@ fun IslandCheckScreen(autoMode: String? = null) {
             postTest(context, 0, autoMode)
             testRunning = true
         }
+        if (autoLibrary) postLibraryLane(context)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* the poll loop picks the new state up within a second */ }
 
-    val manufacturer = Build.MANUFACTURER
-    val oemProp = oemVersionProperty(manufacturer)
+    // backgroundSettingsSteps loads the settings apps' resources, so it is
+    // read once, off the main thread. The labels change only with the system
+    // language, which recreates the activity.
+    val backgroundSteps by produceState("reading…") {
+        value = withContext(Dispatchers.IO) {
+            LiveUpdates.backgroundSettingsSteps(context)?.joinToString(" → ")
+                ?: "null — no known path, or a label not found"
+        }
+    }
+
+    val skin = DeviceSkin.current()
+    val marketedProp = marketedVersionProperty(skin)
     val supportsFramework = Build.VERSION.SDK_INT >= API_16
-    val isSamsung = manufacturer.lowercase().contains("samsung")
 
     Column(
         modifier = Modifier
@@ -821,24 +919,27 @@ fun IslandCheckScreen(autoMode: String? = null) {
 
         // ------------------------------------------------- 1. Device info
         SectionCard("1 · Device") {
-            KeyValue("Manufacturer", manufacturer)
+            KeyValue("Manufacturer", skin.manufacturer)
+            KeyValue("Brand", skin.brand)
             KeyValue("Model", Build.MODEL)
-            KeyValue("SDK_INT", "${Build.VERSION.SDK_INT}  (Android ${Build.VERSION.RELEASE})")
-            KeyValue("Guessed island brand", islandBrand(manufacturer))
+            KeyValue("SDK_INT", "${skin.sdkInt}  (Android ${Build.VERSION.RELEASE})")
+            KeyValue("Island brand", islandBrand(skin))
 
-            if (oemProp != null) {
-                val (key, raw) = oemProp
-                KeyValue("OEM prop key", key)
-                KeyValue("OEM prop value", raw ?: "(unavailable)")
-                prettyOneUi(raw)?.let { KeyValue("Decoded", "One UI $it") }
-            } else {
-                KeyValue("OEM prop", "no known key for this manufacturer")
+            // Which skin this is, as live-updates-compat reads it.
+            skinInputs(skin).forEach { (name, value) -> KeyValue("DeviceSkin.$name", value) }
+
+            if (marketedProp != null) {
+                val (key, raw) = marketedProp
+                KeyValue("Marketed version key", key)
+                KeyValue("Marketed version", raw ?: "(unavailable)")
             }
 
             Text(
-                "⚠ The brand label and OEM properties above are undocumented and " +
-                        "unverified. They are shown for reference only and are NOT the " +
-                        "capability signal. Section 2 is the real check.",
+                "⚠ DeviceSkin is live-updates-compat's skin table, read from " +
+                        "undocumented OEM properties. The marketed version is a raw " +
+                        "property IslandCheck reads itself, because DeviceSkin does not " +
+                        "keep it. Neither is the capability signal. Section 2 is the real " +
+                        "check.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Amber,
             )
@@ -906,14 +1007,19 @@ fun IslandCheckScreen(autoMode: String? = null) {
                     "allowed",
                     "NOT allowed — per-app switch is off",
                 )
-                // The permission stays granted when the user turns the per-app
-                // switch off; only the app-op moves. Verified on an OPPO Reno 11 /
-                // ColorOS 16.0.5, which ships the switch off.
-                if (status.promotedAppOpAllowed == false && status.canPostPromoted != true) {
+                // Which kind of false this is, the library decides from its
+                // skin table. The permission and app-op rows above stay as the
+                // raw evidence: the permission stays granted when the user
+                // turns the per-app switch off, and only the app-op moves.
+                // Verified on an OPPO Reno 11 / ColorOS 16.0.5, which ships
+                // the switch off.
+                if (status.liveUpdateSupport == LiveUpdateSupport.NEEDS_USER_SWITCH) {
                     Text(
-                        "The per-app Live Updates switch is off. The permission still " +
-                                "reads as granted because the switch does not touch it; it " +
-                                "sets the app-op above.\n\n" +
+                        "live-updates-compat reads this false as the per-app Live Updates " +
+                                "switch: this skin has a chip, so the switch is the fix. The " +
+                                "Promotion app-op row above shows whether it really is off. " +
+                                "The permission reads as granted either way, because the " +
+                                "switch sets the app-op, not the permission.\n\n" +
                                 "ColorOS 16.0.5 ships this switch OFF for every third-party " +
                                 "app and calls it \"Show Live Updates on Live Alerts\". Tap " +
                                 "\"Open promotion settings\" in section 3 and turn it on.",
@@ -921,19 +1027,14 @@ fun IslandCheckScreen(autoMode: String? = null) {
                         color = Amber,
                     )
                 }
-                // Granted permission and allowed app-op, yet still false: the
-                // platform itself is not offering the feature. Conflating this
-                // with the case above sends you hunting for a settings toggle
-                // that does not exist. Verified on a Galaxy Z Flip 6 / One UI 8.0.
-                if (status.promotedPermissionGranted == true &&
-                    status.promotedAppOpAllowed != false &&
-                    status.canPostPromoted != true
-                ) {
+                // No chip on this skin at all. Conflating this with the case
+                // above sends you hunting for a settings toggle that does not
+                // exist. Verified on a Galaxy Z Flip 6 / One UI 8.0.
+                if (status.liveUpdateSupport == LiveUpdateSupport.UNSUPPORTED) {
                     Text(
-                        "Permission is granted, yet canPostPromotedNotifications() is false. " +
-                                "That means the PLATFORM does not offer the feature on this " +
-                                "build — not that anything was revoked, and not something an " +
-                                "app or a settings toggle can fix.\n\n" +
+                        "live-updates-compat's skin table says this phone has no chip at " +
+                                "all. That is not something an app or a settings toggle can " +
+                                "fix, whatever canPostPromotedNotifications() says.\n\n" +
                                 "Seen on One UI 8.0, which is plain Android 16. One UI 8.5 is " +
                                 "Android 16 QPR2, and the platform gates Live Updates behind an " +
                                 "internal flag below that. Such a device will never show a chip " +
@@ -949,6 +1050,32 @@ fun IslandCheckScreen(autoMode: String? = null) {
                     "DENIED — nothing will post",
                 )
             }
+
+            // The library's own reading of this phone, on every Android
+            // version: below 16 it should say UNSUPPORTED and hasChip=false.
+            Text(
+                "live-updates-compat",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            KeyValue("LiveUpdates.VERSION", LiveUpdates.VERSION)
+            KeyValue("support()", status.liveUpdateSupport.name)
+            KeyValue("backgroundSupport()", status.backgroundSupport.name)
+            KeyValue("backgroundSettingsSteps()", backgroundSteps)
+            OutlinedButton(onClick = { openBackgroundSettings(context) }) {
+                Text("Open background settings")
+            }
+            if (status.backgroundSupport == BackgroundSupport.NEEDS_USER_SWITCH) {
+                Text(
+                    "The app may be held back in the background, so the library's minute " +
+                            "redraws can come late or not at all. The button opens App info " +
+                            "with its battery row highlighted; the steps above lead from there " +
+                            "to the switch.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Amber,
+                )
+            }
+            skinFlags(skin).forEach { (name, value) -> KeyValue("DeviceSkin.$name", value) }
         }
 
         // ------------------------------------------------ 3. Live test
@@ -1031,11 +1158,60 @@ fun IslandCheckScreen(autoMode: String? = null) {
                             "still see no pill, the gap is downstream of this app — see section 4.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+
+                // The Library lane: the one post IslandCheck does not build.
+                Text(
+                    "Library lane",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (!status.postNotificationsGranted) {
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                return@Button
+                            }
+                            postLibraryLane(context)
+                        }
+                    ) {
+                        Text(if (status.libraryPost != null) "Restart library lane" else "Post via library")
+                    }
+                    OutlinedButton(onClick = { cancelLibraryLane(context) }) {
+                        Text("Cancel via library")
+                    }
+                }
+                val libraryPost = status.libraryPost
+                TriStateRow("Library post active", libraryPost != null, "yes", "no")
+                if (libraryPost != null) {
+                    KeyValue("Tag", libraryPost.tag ?: "(none)")
+                    TriStateRow(
+                        "OS promoted it",
+                        libraryPost.promotedByOs,
+                        "YES — FLAG_PROMOTED_ONGOING is set",
+                        "no — flag absent",
+                    )
+                    KeyValue(
+                        "Short critical text",
+                        libraryPost.shortCriticalText ?: "(none)",
+                    )
+                }
+                Text(
+                    "Posts one ten-minute countdown through LiveUpdates.post(), as an app " +
+                            "using live-updates-compat would, and takes it down with " +
+                            "LiveUpdates.cancel(). IslandCheck builds none of it, so what shows " +
+                            "is what the published library does on this phone. It has its own " +
+                            "notification id and runs beside the test above.\n\n" +
+                            "The rows show the path the library took: a tag is vivo's SuperX " +
+                            "countdown, which is not promoted; short critical text is the " +
+                            "minutes left, which the library posts again as each minute changes.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
 
         // ------------------------------------------- 4. Samsung Now Bar gap
-        if (isSamsung) {
+        if (skin.isSamsung) {
             val nowBar = remember(tick) { readNowBarState(context) }
             SectionCard("4 · Samsung Now Bar (即時通知)") {
                 Text(

@@ -20,6 +20,8 @@
 #   ./debug/install.sh --superx-promoted # ...the same, ongoing and promoted
 #   ./debug/install.sh --focus         # ...the countdown with a Xiaomi focus notification
 #   ./debug/install.sh --oplus         # ...the countdown with OPPO's live alert capsule
+#   ./debug/install.sh --library       # ...the countdown through live-updates-compat
+#                                      #    (the Library lane, its own notification id)
 #   ./debug/install.sh --no-build      # skip gradle, install the existing APK
 #   ./debug/install.sh --home          # send HOME after launching (Now Bar hides
 #                                      # an entry while its own app is foreground)
@@ -52,6 +54,7 @@ while (( $# )); do
     --superx-promoted) MODE="auto_superx_promoted"; shift ;;
     --focus)       MODE="auto_focus";   shift ;;
     --oplus)       MODE="auto_oplus";   shift ;;
+    --library)     MODE="auto_library"; shift ;;
     --no-build)    BUILD="false";       shift ;;
     --home)        GO_HOME="true";      shift ;;
     -s|--serial)   SERIAL="${2:?--serial needs a value}"; shift 2 ;;
