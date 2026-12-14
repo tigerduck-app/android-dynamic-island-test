@@ -69,14 +69,18 @@ block is additive, never load-bearing.
 | Samsung | One UI 8.5 | 16 QPR2 / SDK 36 | Galaxy A26 5G (SM-A266B) | no chip | **works** — Showing |
 | Samsung | One UI 8.5 | 16 QPR2 / SDK 36 | Galaxy S26 Ultra | no chip | **works** |
 | Samsung | One UI 9.0 | 17 / SDK 37 | Galaxy A07 (SM-A075F) | no chip | **works** — Showing |
-| Samsung | One UI 9.0 | 17 / SDK 37 | Galaxy A26 5G (SM-A266B) | not in any Now Bar list | **works** — Showing |
+| Samsung | One UI 9.0 | 17 / SDK 37 | Galaxy A26 5G (SM-A266B) | no chip, in no Now Bar list | **works** — Showing |
 
 (Samsung card lane, `style=1`: fails on 7.0 and 8.5, works on 9.0. It is never
 needed — `automation` alone works everywhere `style=1` does, and more.)
 
 The One UI 9.0 A26 was measured after its update from One UI 8.5 (build
 `A266BXXSDDZK3`, December 2026). Both lanes reached Showing, and the plain post
-reached no list, as on the A07.
+reached no list, as on the A07. With no other ongoing notification posted, the
+plain post (`FLAG_PROMOTED_ONGOING` set) drew only its icon in the status bar,
+while the `automation` lane drew a chip (`ⓘ 15%`). One UI 9's SystemUI does carry
+AOSP's promoted-notification code (`PromotedNotificationContentModel`, the
+AOSP chip views), but the chip still comes only through the Now Bar.
 
 Not tested here: a maintainer reports that Sony Xperia and Motorola phones
 appear to draw Live Updates with the stock AOSP chip on the Android versions
