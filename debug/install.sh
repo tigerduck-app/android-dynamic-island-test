@@ -13,6 +13,13 @@
 #                                      #    extras incl. style=1 (the only lane
 #                                      #    that can exist pre-Android-16; use
 #                                      #    this on One UI 7 / Android 15)
+#   ./debug/install.sh --countdown     # ...and post a 10-minute countdown once, AOSP only,
+#                                      #    no short critical text
+#   ./debug/install.sh --superx        # ...the countdown with vivo SuperX extras
+#   ./debug/install.sh --superx-ongoing # ...the same, ongoing but not promoted
+#   ./debug/install.sh --superx-promoted # ...the same, ongoing and promoted
+#   ./debug/install.sh --focus         # ...the countdown with a Xiaomi focus notification
+#   ./debug/install.sh --oplus         # ...the countdown with OPPO's live alert capsule
 #   ./debug/install.sh --no-build      # skip gradle, install the existing APK
 #   ./debug/install.sh --home          # send HOME after launching (Now Bar hides
 #                                      # an entry while its own app is foreground)
@@ -39,6 +46,12 @@ while (( $# )); do
     --plain)       MODE="auto_plain";   shift ;;
     --samsung)     MODE="auto_samsung"; shift ;;
     --card)        MODE="auto_card";    shift ;;
+    --countdown)   MODE="auto_countdown"; shift ;;
+    --superx)      MODE="auto_superx";  shift ;;
+    --superx-ongoing) MODE="auto_superx_ongoing"; shift ;;
+    --superx-promoted) MODE="auto_superx_promoted"; shift ;;
+    --focus)       MODE="auto_focus";   shift ;;
+    --oplus)       MODE="auto_oplus";   shift ;;
     --no-build)    BUILD="false";       shift ;;
     --home)        GO_HOME="true";      shift ;;
     -s|--serial)   SERIAL="${2:?--serial needs a value}"; shift 2 ;;
