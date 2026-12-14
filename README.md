@@ -555,3 +555,7 @@ adb shell am start -n com.test.island.dynamic.android/.MainActivity --ez auto_sa
 This is a diagnostic harness built by reading publicly readable device state
 (`dumpsys`, `getprop`) and decompiling on-device system APKs for
 interoperability. It ships no Samsung code.
+
+## License
+
+[Apache License 2.0](LICENSE)
