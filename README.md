@@ -78,9 +78,10 @@ The One UI 9.0 A26 was measured after its update from One UI 8.5 (build
 `A266BXXSDDZK3`, December 2026). Both lanes reached Showing, and the plain post
 reached no list, as on the A07.
 
-Not tested here: Sony Xperia and Motorola phones appear to draw Live Updates
-with the stock AOSP chip on the Android versions that support it, with no vendor
-code. Treat that as a report, not a verified row.
+Not tested here: a maintainer reports that Sony Xperia and Motorola phones
+appear to draw Live Updates with the stock AOSP chip on the Android versions
+that support it, with no vendor code. Treat that as a report, not a verified
+row, until someone runs IslandCheck on one.
 
 ### ColorOS 16 and HyperOS 3 need no vendor code
 
