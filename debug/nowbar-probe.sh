@@ -118,7 +118,7 @@ probe_once() {
     }
     END { flush(); printf "%s", (chosen != "" ? chosen : first) }
   ' "$notif")"
-  flags="$(grep -m1 -E '^[[:space:]]+flags=' <<<"$ours" | grep -oE 'flags=[A-Za-z_|]*' || true)"
+  flags="$(grep -m1 -E '^[[:space:]]+flags=' <<<"$ours" | grep -oE 'flags=[^[:space:]]*' || true)"
   reckey="$(grep -m1 -E '^[[:space:]]+key=' <<<"$ours" | sed -E 's/^[[:space:]]+key=//' || true)"
   short="$(grep -oE 'android\.shortCriticalText=String \([^)]*\)' <<<"$ours" | head -1 || true)"
   keys="$(grep -oE '^[[:space:]]+android\.ongoingActivityNoti\.[A-Za-z.]+=' <<<"$ours" \
