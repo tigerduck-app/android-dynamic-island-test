@@ -57,7 +57,7 @@ const val COUNTDOWN_MS = 10 * 60_000L
 
 private fun icon(context: Context) = Icon.createWithResource(context, android.R.drawable.ic_dialog_info)
 
-private fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
+internal fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
     context,
     0,
     Intent(context, MainActivity::class.java).apply {

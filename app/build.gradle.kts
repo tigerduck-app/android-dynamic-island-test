@@ -67,6 +67,10 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
 
+    // The Library lane and the skin table (DeviceSkin). The raw lanes build their own
+    // notifications and do not go through it.
+    implementation(libs.live.updates.compat)
+
     // platform() marks this a BOM: contributes versions, ships no code.
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
