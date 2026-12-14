@@ -299,6 +299,43 @@ The Find X9 (ColorOS 16.0.10) was not re-tested. tigerduck-app-android applies
 the static text to every ColorOS phone, and to OnePlus and realme, which ship
 the same ROM.
 
+### A countdown that ticks by itself: only vivo's SuperX lets an app in
+
+The clock apps on these islands run a countdown that ticks every second, which
+a Live Update's static text cannot. Measured on 2026-12-14 with the countdown
+lanes below, each posted once and then backgrounded, and compared with what
+each phone's own clock app sends (read from the decompiled clock and SystemUI
+APKs):
+
+| Device | What the clock app sends | IslandCheck lane | Result |
+| --- | --- | --- | --- |
+| vivo V60 Lite / OriginOS 6 | `notification.superx.*` extras; the countdown is JSON with `base` (`elapsedRealtime` at the end) and `countDown: true` | `--superx`, `--superx-ongoing` | **ticks** (`09:56` → `09:51`); the framework adds `SUPERX_VALUE=true` |
+| same | | `--superx` extras on a post that also requests promotion | the title, no tick: a promoted post takes the AOSP path |
+| same | | `--countdown` (plain AOSP) | the title, no tick |
+| POCO C85 / HyperOS 3 | `miui.focus.param` (焦點通知) with `timerInfo.timerWhen`, and a RemoteViews Chronometer in `miui.focus.rvBar` | `--focus` | not accepted: the framework never adds `miui.focus.isFocus`, which SystemUI requires |
+| OPPO Reno 11 / ColorOS 16.0.5 | no notification content: a card through OPPO's Seedling service (`content://com.oplus.pantanal.ums.IntentProvider`), updated every second | `--oplus` (`oplus.livealert.capsule`, the lite-OS path) | ignored; the island shows the title |
+| Honor X6d 5G / MagicOS 10 | — | `--countdown` | ticks, from the AOSP chronometer |
+
+So:
+
+- **vivo**: an app can get a countdown that ticks by itself, and keeps ticking
+  while OriginOS has frozen it, by sending the SuperX extras on a notification
+  that does **not** request promotion. Ongoing or not makes no difference.
+  SystemUI's `SuperXUtils.isSuperXNotification` checks only
+  `notification.superx.operation` (0–2) and `.template`, no package. The
+  payload is in `VendorIslandLanes.kt`.
+- **HyperOS**: the focus notification is gated in the framework, which turns
+  `miui.focus.param` into `miui.focus.isFocus` only for apps it lets in.
+  SystemUI's own per-app switch (`<package>_focus`) defaults to on, so the
+  gate is Xiaomi's.
+- **ColorOS**: the clock's capsule is an OPPO-signed card (UPK, service id
+  `268451854`, signed under OPPO's HeyTap Pantanal CA) that no other app can
+  supply. The `oplus.livealert.capsule` extra is read only on ColorOS builds
+  with `oplus.software.support_lite_livealert`, which the Reno 11 lacks.
+
+On the POCO the big island was held by a running stopwatch, so only the
+`isFocus` extra, not the island itself, decided its row.
+
 ### Samsung needs One UI 8.5 or later
 
 **The QPR level matters more than the API level.** One UI 8.5 is based on
@@ -420,7 +457,9 @@ or emulator.
 | `_lib.sh` | Shared helpers — device picker, install retry, timeouts |
 
 The test modes are driven by intent extras, so a run is reproducible without
-tapping screen coordinates:
+tapping screen coordinates. `--countdown`, `--superx`, `--superx-ongoing`,
+`--focus` and `--oplus` post a ten-minute countdown once and leave it, so
+whatever ticks is the island:
 
 ```bash
 adb shell am start -n com.test.island.dynamic.android/.MainActivity --ez auto_samsung true
