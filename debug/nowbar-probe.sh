@@ -75,36 +75,45 @@ probe_once() {
   hdr "Our notification"
   # Only this package's record. On a phone in daily use other apps post ongoing
   # notifications too, and a file-wide grep reported their short text and
-  # Samsung extras as ours. A record starts at its own header line, whose pkg=
-  # must be this package exactly, and runs to the next record or to the next
-  # section header (two spaces in). Not by indentation: a multi-line text extra
-  # carries on at column 0. Of several records, the first one the OS promoted wins.
+  # Samsung extras as ours. A record starts at its own header line in the
+  # posted list, whose pkg= must be this package exactly, and runs to the next
+  # record or section header (two spaces in). Not by indentation: a multi-line
+  # text extra carries on at column 0. Of several, the first the OS promoted wins.
   local ours flags short keys reckey
-  ours="$(awk -v pkg="$PKG" '
+  ours="$(PKG="$PKG" awk '
     function flush() {
       if (rec != "") {
         if (chosen == "" && promoted) chosen = rec
         else if (first == "") first = rec
       }
-      rec = ""; promoted = 0; mine = 0
+      rec = ""; promoted = 0; mine = 0; flagsSeen = 0
     }
+    BEGIN { pkg = ENVIRON["PKG"] }
     { gsub(/\r/, "") }
-    /^[ \t]*NotificationRecord\(0x[0-9a-f]+: pkg=/ {
+    # Only the posted list: "Enqueued Notification List" and the archives hold
+    # records that are not showing.
+    /^  [^ \t]/ { flush(); posted = ($0 ~ /^  Notification List:/); next }
+    posted && match($0, /^[ \t]*NotificationRecord\(0x[0-9a-f]+: pkg=/) {
       flush()
-      s = $0; sub(/.*NotificationRecord\(0x[0-9a-f]+: pkg=/, "", s); split(s, a, " ")
+      split(substr($0, RSTART + RLENGTH), a, " ")
       mine = (a[1] == pkg)
     }
-    mine && rec != "" && /^  [^ \t]/ { flush() }
     mine {
       rec = rec $0 "\n"
-      if ($0 ~ /^[ \t]+flags=.*PROMOTED_ONGOING/) promoted = 1
+      # The record'"'"'s own flags line comes before its extras; a text extra
+      # that happens to read flags=... must not count.
+      if (!flagsSeen && $0 ~ /^[ \t]+flags=/) {
+        flagsSeen = 1
+        if ($0 ~ /PROMOTED_ONGOING/) promoted = 1
+      }
     }
     END { flush(); printf "%s", (chosen != "" ? chosen : first) }
   ' "$notif")"
   flags="$(grep -m1 -E '^[[:space:]]+flags=' <<<"$ours" | grep -oE 'flags=[A-Za-z_|]*' || true)"
   reckey="$(grep -m1 -E '^[[:space:]]+key=' <<<"$ours" | sed -E 's/^[[:space:]]+key=//' || true)"
   short="$(grep -oE 'android\.shortCriticalText=String \([^)]*\)' <<<"$ours" | head -1 || true)"
-  keys="$(grep -oE 'android\.ongoingActivityNoti\.[A-Za-z.]+' <<<"$ours" | sort -u | tr '\n' ' ' || true)"
+  keys="$(grep -oE '^[[:space:]]+android\.ongoingActivityNoti\.[A-Za-z.]+=' <<<"$ours" \
+          | sed -E 's/^[[:space:]]+//; s/=$//' | sort -u | tr '\n' ' ' || true)"
   kv "posted" "$( [[ -n "$flags" ]] && echo yes || echo NO )"
   kv "flags" "${flags#flags=}"
   kv "FLAG_PROMOTED_ONGOING" "$( [[ "$flags" == *PROMOTED_ONGOING* ]] && echo yes || echo no )"
@@ -116,12 +125,12 @@ probe_once() {
   if [[ -n "$oneui" ]] || grep -q "OngoingActivityController" "$sysui"; then samsung="yes"; fi
   if [[ -n "$samsung" ]]; then
     hdr "Samsung Now Bar (即時通知)"
-    block="$(sed -n '/Showing list/,/Ongoing Activity History/p' "$sysui" || true)"
+    block="$(sed -n '/^[[:space:]]*Showing list[[:space:]]*$/,/^[[:space:]]*Ongoing Activity History[[:space:]]*$/p' "$sysui" || true)"
     # Each entry starts at its appName line, under the last list header seen.
     # An entry is ours when its key's package field is this package exactly;
     # the one with our record's key wins, then Showing over Hidden over Pending.
     # List, promoted and style all come from that one entry.
-    found="$(awk -v pkg="$PKG" -v want="$reckey" '
+    found="$(PKG="$PKG" WANT="$reckey" awk '
       function done_entry(   f, score) {
         if (ekey != "") {
           split(ekey, f, "|")
@@ -132,11 +141,13 @@ probe_once() {
         }
         ekey = ""; eprom = ""; estyle = ""
       }
+      BEGIN { pkg = ENVIRON["PKG"]; want = ENVIRON["WANT"] }
       { gsub(/\r/, "") }
-      /Showing list/ { done_entry(); cur = "Showing"; next }
-      /Hidden list/  { done_entry(); cur = "Hidden"; next }
-      /Pending list/ { done_entry(); cur = "Pending"; next }
-      /Ongoing Activity History/ { done_entry(); cur = ""; next }
+      # Headings alone on their line: an app label or key can contain the words.
+      /^[ \t]*Showing list[ \t]*$/ { done_entry(); cur = "Showing"; next }
+      /^[ \t]*Hidden list[ \t]*$/  { done_entry(); cur = "Hidden"; next }
+      /^[ \t]*Pending list[ \t]*$/ { done_entry(); cur = "Pending"; next }
+      /^[ \t]*Ongoing Activity History[ \t]*$/ { done_entry(); cur = ""; next }
       /^[ \t]*appName :/ { done_entry(); elist = cur; next }
       /^[ \t]*key :/      { s = $0; sub(/^[ \t]*key : */, "", s); ekey = s }
       /^[ \t]*promoted :/ { s = $0; sub(/^[ \t]*promoted : */, "", s); eprom = s }
@@ -209,7 +220,7 @@ probe_once() {
       echo "  android.ongoingActivityNoti.automation=true — any ongoingActivityNoti.style"
       echo "  >= 1 forces mIsRon=false and cancels it."
     fi
-  elif [[ -n "$samsung" && "$keys" == *ongoingActivityNoti.automation* ]]; then
+  elif [[ -n "$samsung" && " $keys " == *" android.ongoingActivityNoti.automation "* ]]; then
     echo "  Promoted by the OS and carrying the automation extra, but in no Now Bar"
     echo "  list. Check now_bar_enabled above, that the screen is on and unlocked with"
     echo "  the app backgrounded, and whether Samsung's blockedRONAppList names it."
