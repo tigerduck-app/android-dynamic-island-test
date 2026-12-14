@@ -219,7 +219,7 @@ badges). That page has no Live Updates or island switch.
 
 **The version property:** `ro.vivo.os.version` reads `7.0`, which is not the
 marketed version. `ro.vivo.os.build.display.id` holds `OriginOS 6`, and
-IslandCheck now reads it first.
+IslandCheck shows it beside the `7.0` (`DeviceSkin.vivoOsVersion`).
 
 **Screenshots over adb:** `adb exec-out screencap -p` returns an all-black
 image on this phone, even unlocked. Write the capture on the device
@@ -445,6 +445,55 @@ Three independent channels, not one API:
 Samsung's **RemoteViews custom card** surface — they are *not* what gates
 ordinary Showing-list entry.
 
+## Raw lanes and the Library lane
+
+IslandCheck posts a Live Update two ways.
+
+**The raw lanes build their notifications by hand**, extra by extra, to test
+what a skin does with each one. They stay raw on purpose: they are how the next
+skin gets measured.
+
+| Lane | `install.sh` | What it sends |
+| --- | --- | --- |
+| Plain | `--plain` | an AOSP promoted notification, nothing else |
+| Samsung RON | `--samsung` | + `android.ongoingActivityNoti.automation` |
+| Samsung card | `--card` | + the private-card extras, incl. `style=1` |
+| Countdown | `--countdown` | a countdown chronometer, no `shortCriticalText` |
+| vivo SuperX | `--superx`, `--superx-ongoing`, `--superx-promoted` | the countdown + the clock's `notification.superx.*` extras |
+| Xiaomi focus | `--focus` | the countdown + `miui.focus.param` |
+| OPPO capsule | `--oplus` | the countdown + `oplus.livealert.capsule` |
+
+**The Library lane builds nothing.** It describes one ten-minute countdown and
+hands it to
+[live-updates-compat](https://github.com/tigerduck-app/live-updates-compat)
+(`LiveUpdates.post`), then takes it down with `LiveUpdates.cancel`, as an app
+using the library would. What shows on screen is what the published library
+does on that phone. It has its own notification id, so it runs beside a raw
+lane. Section 3 reads its post back: the tag (the library posts vivo's SuperX
+countdown under one), the promoted flag, and the short critical text, where the
+library writes the minutes left.
+
+```bash
+./debug/install.sh --library --home
+```
+
+**The device detection is the library's too.** Section 1 shows its
+`DeviceSkin`: which skin this is, and the version numbers the library's
+decisions read. IslandCheck reads one raw property more, the version as the
+skin's Settings shows it (`OS3.0`, `ColorOS 16.0.5`, `OriginOS 6`,
+`MagicOS_10.0.0`), because `DeviceSkin` keeps codes for One UI, HyperOS and
+vivo, and nothing for ColorOS or MagicOS.
+
+Section 2 shows the library's verdicts beside the platform's:
+`LiveUpdates.support`, `backgroundSupport`, `backgroundSettingsSteps` and the
+`DeviceSkin` flags, with `LiveUpdates.VERSION` for the bug report. The
+permission and app-op rows stay raw, because the library exposes neither and
+they are what found ColorOS's switch. The settings buttons open the library's
+intents, so on ColorOS the Live Alerts switch is highlighted.
+
+So a fix to how a skin is detected, or to what it is sent, lands in the
+library once. The raw lanes find what needs fixing.
+
 ## Build and run
 
 Requires Android Studio's JDK (AGP rejects newer JDKs) and an Android 16+ device
@@ -466,7 +515,7 @@ or emulator.
 
 | Script | Purpose |
 | --- | --- |
-| `install.sh` | Build → install → launch. `--plain` / `--samsung` / `--card` pick the lane; `--home` backgrounds the app |
+| `install.sh` | Build → install → launch. `--plain` / `--samsung` / `--card` / `--library` and the countdown flags pick the lane; `--home` backgrounds the app |
 | `nowbar-probe.sh` | Reads notification flags, Samsung Showing/Hidden/Pending, AOSP surfaces, then prints a verdict. `--watch N` to follow |
 | `build-apk.sh` | Stages a traceable APK in `debug/apk/` for Firebase Test Lab |
 | `rtl.sh` | Drives a Samsung Remote Test Lab device over RDB, reconnecting when the tunnel drops |
@@ -475,7 +524,9 @@ or emulator.
 The test modes are driven by intent extras, so a run is reproducible without
 tapping screen coordinates. `--countdown`, `--superx`, `--superx-ongoing`,
 `--focus` and `--oplus` post a ten-minute countdown once and leave it, so
-whatever ticks is the island:
+whatever ticks is the island. `--library` posts the same countdown through
+live-updates-compat, which redraws it where the skin needs that. `--samsung`,
+by hand:
 
 ```bash
 adb shell am start -n com.test.island.dynamic.android/.MainActivity --ez auto_samsung true
