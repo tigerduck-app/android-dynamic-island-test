@@ -73,10 +73,56 @@ probe_once() {
     "$(grep -oE 'POST_PROMOTED_NOTIFICATIONS: granted=[a-z]+' <<<"$pkgdump" | head -1)"
 
   hdr "Our notification"
-  local flags short keys
-  flags="$(grep -o "pkg=$PKG.*flags=[A-Za-z_|]*" "$notif" | grep -oE 'flags=[A-Za-z_|]*' | head -1 || true)"
-  short="$(grep -oE 'android\.shortCriticalText=String \([^)]*\)' "$notif" | head -1 || true)"
-  keys="$(grep -oE 'android\.ongoingActivityNoti\.[A-Za-z.]+' "$notif" | sort -u | tr '\n' ' ' || true)"
+  # Only this package's record. On a phone in daily use other apps post ongoing
+  # notifications too, and a file-wide grep reported their short text and
+  # Samsung extras as ours. A record starts at its own header line in the
+  # posted list, whose pkg= must be this package exactly, and runs to the next
+  # record or section heading (at most two spaces in). Not by indentation: a multi-line
+  # text extra carries on at column 0. Of several, the first the OS promoted wins.
+  local ours flags short keys reckey
+  ours="$(PKG="$PKG" awk '
+    function flush() {
+      if (rec != "") {
+        if (chosen == "" && promoted) chosen = rec
+        else if (first == "") first = rec
+      }
+      rec = ""; promoted = 0; mine = 0; flagsSeen = 0; public = 0
+    }
+    BEGIN { pkg = ENVIRON["PKG"] }
+    { gsub(/\r/, "") }
+    # Inside an extras block a text value prints verbatim, line breaks and all,
+    # so nothing there is a heading or a record header, whosever it is.
+    # The block ends at a brace as deep as its extras={ line, not at any brace.
+    inExtras { if ($0 == closer) inExtras = 0; if (mine && !public) rec = rec $0 "\n"; next }
+    /^[ \t]+extras=\{[ \t]*$/ { inExtras = 1; closer = $0; sub(/extras=\{.*/, "}", closer) }
+    # Only the posted list: "Enqueued Notification List" and the archives hold
+    # records that are not showing.
+    # A heading sits at most two spaces in (AOSP prints the posted list one
+    # space in, One UI two); records and their fields sit deeper.
+    /^ {0,2}[^ \t]/ && !/^[ \t]*NotificationRecord\(0x/ { flush(); posted = ($0 ~ /^ {0,2}Notification List:/); next }
+    posted && match($0, /^[ \t]*NotificationRecord\(0x[0-9a-f]+: pkg=/) {
+      flush()
+      split(substr($0, RSTART + RLENGTH), a, " ")
+      mine = (a[1] == pkg)
+    }
+    # The lock-screen version follows; its extras are not the posted ones.
+    mine && /^[ \t]+publicNotification=/ { public = 1 }
+    mine && !public {
+      rec = rec $0 "\n"
+      # The record'"'"'s own flags line comes before its extras; a text extra
+      # that happens to read flags=... must not count.
+      if (!flagsSeen && $0 ~ /^[ \t]+flags=/) {
+        flagsSeen = 1
+        if ($0 ~ /PROMOTED_ONGOING/) promoted = 1
+      }
+    }
+    END { flush(); printf "%s", (chosen != "" ? chosen : first) }
+  ' "$notif")"
+  flags="$(grep -m1 -E '^[[:space:]]+flags=' <<<"$ours" | grep -oE 'flags=[^[:space:]]*' || true)"
+  reckey="$(grep -m1 -E '^[[:space:]]+key=' <<<"$ours" | sed -E 's/^[[:space:]]+key=//' || true)"
+  short="$(grep -oE 'android\.shortCriticalText=String \([^)]*\)' <<<"$ours" | head -1 || true)"
+  keys="$(grep -oE '^[[:space:]]+android\.ongoingActivityNoti\.[A-Za-z.]+=' <<<"$ours" \
+          | sed -E 's/^[[:space:]]+//; s/=$//' | sort -u | tr '\n' ' ' || true)"
   kv "posted" "$( [[ -n "$flags" ]] && echo yes || echo NO )"
   kv "flags" "${flags#flags=}"
   kv "FLAG_PROMOTED_ONGOING" "$( [[ "$flags" == *PROMOTED_ONGOING* ]] && echo yes || echo no )"
@@ -84,20 +130,43 @@ probe_once() {
   kv "ongoingActivityNoti keys" "${keys:-none}"
 
   # --- Samsung lane -------------------------------------------------------
-  local lane="" block=""
-  if [[ -n "$oneui" ]] || grep -q "OngoingActivityController" "$sysui"; then
+  local samsung="" lane="" prom="" style="" block="" found=""
+  if [[ -n "$oneui" ]] || grep -q "OngoingActivityController" "$sysui"; then samsung="yes"; fi
+  if [[ -n "$samsung" ]]; then
     hdr "Samsung Now Bar (即時通知)"
-    block="$(sed -n '/Showing list/,/Ongoing Activity History/p' "$sysui" || true)"
-    # Which list holds our key? Walk the block and remember the last header seen.
-    lane="$(awk -v pkg="$PKG" '
-      /Showing list/ { cur="Showing" }
-      /Hidden list/  { cur="Hidden" }
-      /Pending list/ { cur="Pending" }
-      index($0, pkg) { print cur; exit }
+    block="$(sed -n '/^[[:space:]]*Showing list[[:space:]]*$/,/^[[:space:]]*Ongoing Activity History[[:space:]]*$/p' "$sysui" || true)"
+    # Each entry starts at its appName line, under the last list header seen.
+    # An entry is ours when its key's package field is this package exactly;
+    # the one with our record's key wins, then Showing over Hidden over Pending.
+    # List, promoted and style all come from that one entry.
+    found="$(PKG="$PKG" WANT="$reckey" awk '
+      function done_entry(   f, score) {
+        if (ekey != "") {
+          split(ekey, f, "|")
+          if (f[2] == pkg) {
+            score = (ekey == want ? 10 : 0) + (elist == "Showing" ? 3 : elist == "Hidden" ? 2 : 1)
+            if (score > best) { best = score; out = elist "|" eprom "|" estyle }
+          }
+        }
+        ekey = ""; eprom = ""; estyle = ""
+      }
+      BEGIN { pkg = ENVIRON["PKG"]; want = ENVIRON["WANT"] }
+      { gsub(/\r/, "") }
+      # Headings alone on their line: an app label or key can contain the words.
+      /^[ \t]*Showing list[ \t]*$/ { done_entry(); cur = "Showing"; next }
+      /^[ \t]*Hidden list[ \t]*$/  { done_entry(); cur = "Hidden"; next }
+      /^[ \t]*Pending list[ \t]*$/ { done_entry(); cur = "Pending"; next }
+      /^[ \t]*Ongoing Activity History[ \t]*$/ { done_entry(); cur = ""; next }
+      /^[ \t]*appName :/ { done_entry(); elist = cur; next }
+      /^[ \t]*key :/      { s = $0; sub(/^[ \t]*key : */, "", s); ekey = s }
+      /^[ \t]*promoted :/ { s = $0; sub(/^[ \t]*promoted : */, "", s); eprom = s }
+      /^[ \t]*style :/    { s = $0; sub(/^[ \t]*style : */, "", s); estyle = s }
+      END { done_entry(); print out }
     ' <<<"$block")"
+    IFS='|' read -r lane prom style <<<"$found" || true
     kv "list membership" "${lane:-not in any list}"
-    kv "promoted (isPromotedState)" "$(grep -oE 'promoted : [a-z]+' <<<"$block" | head -1 | awk '{print $3}')"
-    kv "style" "$(grep -oE 'style : [0-9]+' <<<"$block" | head -1 | awk '{print $3}')"
+    kv "promoted (isPromotedState)" "$prom"
+    kv "style" "$style"
     kv "now_bar_enabled" "$(ash "$SERIAL" 'settings get system now_bar_enabled')"
     kv "app allowlist key" \
       "$(ash "$SERIAL" "settings get system key_now_bar_$(tr '.' '_' <<<"$PKG")")"
@@ -121,6 +190,10 @@ probe_once() {
   kv "aod_promoted_notification_frame" "$aodvis"
   kv "status-bar chip width" \
     "$(grep -oE 'ongoing_activity_chip_primary\}, w:[0-9]+' "$sysui" | head -1 | cut -d: -f2)"
+  # One UI 9 leaves the primary chip view at 0 and draws in its container, so
+  # read that too. Neither is per app: the chip may be another app's.
+  kv "chip container width (One UI 9)" \
+    "$(grep -oE 'ongoing_activity_chip_container\}, w:[0-9]+' "$sysui" | head -1 | cut -d: -f2)"
   kv "mHasPrimaryOngoingActivity" "$(grep -oE 'mHasPrimaryOngoingActivity=[a-z]+' "$sysui" | head -1 | cut -d= -f2)"
 
   # --- verdict ------------------------------------------------------------
@@ -131,21 +204,23 @@ probe_once() {
     if [[ -n "$lane" ]]; then
       echo "  BUT the Samsung card lane put this app in the '$lane' list —"
       echo "  that is the interesting result on this build. Capture it."
-    elif [[ -n "$oneui" ]]; then
+    elif [[ -n "$samsung" ]]; then
       echo "  Samsung device, not in any Now Bar list. Try: ./debug/install.sh --card --home"
     fi
+  elif [[ "$lane" == "Showing" ]]; then
+    # Before the flag checks: the card lane reaches Showing without the AOSP flag.
+    echo "  SHOWING in Samsung's Now Bar. This is the working state."
   elif [[ -z "$flags" ]]; then
     echo "  No notification posted. Run ./debug/install.sh --samsung --home"
   elif [[ "$flags" != *PROMOTED_ONGOING* ]]; then
     echo "  Posted, but the OS did NOT set FLAG_PROMOTED_ONGOING — check that the"
     echo "  notification is ongoing, titled, promotable-styled and NOT colorized."
-  elif [[ "$lane" == "Showing" ]]; then
-    echo "  SHOWING in Samsung's Now Bar. This is the working state."
   elif [[ -n "$lane" ]]; then
-    local prom
-    prom="$(grep -oE 'promoted : [a-z]+' <<<"$block" | head -1 | awk '{print $3}')"
-    echo "  In Samsung's $lane list (promoted=$prom), not Showing."
-    if [[ "$prom" == "true" ]]; then
+    echo "  In Samsung's $lane list (promoted=${prom:-?}), not Showing."
+    if [[ -z "$prom" ]]; then
+      echo "  This build's entry carries no promoted field, so whether the bypass took"
+      echo "  cannot be read here. Compare with a run of ./debug/install.sh --samsung --home."
+    elif [[ "$prom" == "true" ]]; then
       echo "  promoted=true means the bypass worked — this is a display-state issue,"
       echo "  not a capability one. Showing requires the screen ON, the device"
       echo "  unlocked, and the app backgrounded. Check all three and re-probe."
@@ -154,6 +229,13 @@ probe_once() {
       echo "  android.ongoingActivityNoti.automation=true — any ongoingActivityNoti.style"
       echo "  >= 1 forces mIsRon=false and cancels it."
     fi
+  elif [[ -n "$samsung" && " $keys " == *" android.ongoingActivityNoti.automation "* ]]; then
+    echo "  Promoted by the OS and carrying the automation extra, but in no Now Bar"
+    echo "  list. Check now_bar_enabled above, that the screen is on and unlocked with"
+    echo "  the app backgrounded, and whether Samsung's blockedRONAppList names it."
+  elif [[ -n "$samsung" ]]; then
+    echo "  Promoted by the OS, but in no Now Bar list: One UI keeps a plain AOSP"
+    echo "  Live Update out of the Now Bar. Re-post with ./debug/install.sh --samsung --home"
   else
     echo "  Promoted by the OS. No Samsung Now Bar on this device, so the AOSP"
     echo "  status-bar chip is the surface to look for (next to the clock)."
