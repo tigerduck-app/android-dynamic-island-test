@@ -66,7 +66,7 @@ import kotlinx.coroutines.launch
 // ---------------------------------------------------------------------------
 
 /** Channel is mandatory on API 26+, which is our minSdk — so no version branch. */
-private const val CHANNEL_ID = "islandcheck_live_update"
+internal const val CHANNEL_ID = "islandcheck_live_update"
 private const val NOTIFICATION_ID = 8891
 
 /**
@@ -112,7 +112,14 @@ class MainActivity : ComponentActivity() {
         // auto_samsung  -> + the `automation` extra (RON lane, Android 16+)
         // auto_card     -> + the private-card extras incl. style=1 (only lane
         //                    that can exist pre-Android-16; try this on One UI 7)
+        // auto_countdown, auto_superx, auto_focus, auto_oplus -> a countdown
+        //                    posted once; see VendorIslandLanes.kt
         val autoMode = when {
+            intent?.getBooleanExtra("auto_countdown", false) == true -> MODE_COUNTDOWN
+            intent?.getBooleanExtra("auto_superx", false) == true -> MODE_SUPERX
+            intent?.getBooleanExtra("auto_superx_ongoing", false) == true -> MODE_SUPERX_ONGOING
+            intent?.getBooleanExtra("auto_focus", false) == true -> MODE_FOCUS
+            intent?.getBooleanExtra("auto_oplus", false) == true -> MODE_OPLUS_CAPSULE
             intent?.getBooleanExtra("auto_samsung", false) == true -> MODE_AUTOMATION
             intent?.getBooleanExtra("auto_card", false) == true -> MODE_CARD
             intent?.getBooleanExtra("auto_plain", false) == true -> MODE_NONE
@@ -564,12 +571,21 @@ private fun buildTestNotification(
 
 @SuppressLint("MissingPermission")
 private fun postTest(context: Context, progress: Int, mode: String) {
-    NotificationManagerCompat.from(context)
-        .notify(NOTIFICATION_ID, buildTestNotification(context, progress, mode))
+    val nm = NotificationManagerCompat.from(context)
+    if (isCountdownMode(mode)) {
+        // Posted once, to a fixed end: whatever ticks afterwards is the island.
+        val endMs = System.currentTimeMillis() + COUNTDOWN_MS
+        val tag = if (mode == MODE_SUPERX || mode == MODE_SUPERX_ONGOING) SUPERX_TAG else null
+        nm.notify(tag, NOTIFICATION_ID, buildCountdownNotification(context, mode, endMs))
+        return
+    }
+    nm.notify(NOTIFICATION_ID, buildTestNotification(context, progress, mode))
 }
 
 private fun cancelTest(context: Context) {
-    NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    val nm = NotificationManagerCompat.from(context)
+    nm.cancel(NOTIFICATION_ID)
+    nm.cancel(SUPERX_TAG, NOTIFICATION_ID)
 }
 
 /**
@@ -750,6 +766,8 @@ fun IslandCheckScreen(autoMode: String? = null) {
     // last posted. So we repost every second to make "live" actually visible.
     LaunchedEffect(testRunning) {
         if (!testRunning) return@LaunchedEffect
+        // A countdown lane posts once and is left to tick on its own.
+        if (isCountdownMode(mode)) return@LaunchedEffect
         while (true) {
             delay(1000)
             progress = if (progress + PROGRESS_STEP > PROGRESS_MAX) 0 else progress + PROGRESS_STEP
