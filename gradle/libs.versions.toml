@@ -4,13 +4,12 @@ kotlin = "2.4.20"
 composeBom = "2026.09.00"
 coreKtx = "1.19.0"
 activityCompose = "1.13.0"
-# JitPack names a release by its tag, v and the version.
-liveUpdatesCompat = "v0.2.0"
+liveUpdatesCompat = "0.3.0"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
-live-updates-compat = { module = "com.github.tigerduck-app:live-updates-compat", version.ref = "liveUpdatesCompat" }
+live-updates-compat = { module = "app.tigerduck:live-updates-compat", version.ref = "liveUpdatesCompat" }
 
 # BOM — see note below. Deliberately has a version.
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
