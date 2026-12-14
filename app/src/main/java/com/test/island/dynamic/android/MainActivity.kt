@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
             intent?.getBooleanExtra("auto_countdown", false) == true -> MODE_COUNTDOWN
             intent?.getBooleanExtra("auto_superx", false) == true -> MODE_SUPERX
             intent?.getBooleanExtra("auto_superx_ongoing", false) == true -> MODE_SUPERX_ONGOING
+            intent?.getBooleanExtra("auto_superx_promoted", false) == true -> MODE_SUPERX_PROMOTED
             intent?.getBooleanExtra("auto_focus", false) == true -> MODE_FOCUS
             intent?.getBooleanExtra("auto_oplus", false) == true -> MODE_OPLUS_CAPSULE
             intent?.getBooleanExtra("auto_samsung", false) == true -> MODE_AUTOMATION
@@ -572,10 +573,13 @@ private fun buildTestNotification(
 @SuppressLint("MissingPermission")
 private fun postTest(context: Context, progress: Int, mode: String) {
     val nm = NotificationManagerCompat.from(context)
+    val tag = if (isSuperXMode(mode)) SUPERX_TAG else null
+    // One test notification at a time: a post under one tag would otherwise
+    // sit beside the last one under the other.
+    nm.cancel(if (tag == null) SUPERX_TAG else null, NOTIFICATION_ID)
     if (isCountdownMode(mode)) {
         // Posted once, to a fixed end: whatever ticks afterwards is the island.
         val endMs = System.currentTimeMillis() + COUNTDOWN_MS
-        val tag = if (mode == MODE_SUPERX || mode == MODE_SUPERX_ONGOING) SUPERX_TAG else null
         nm.notify(tag, NOTIFICATION_ID, buildCountdownNotification(context, mode, endMs))
         return
     }
@@ -642,13 +646,23 @@ class IslandCheckService : Service() {
 
         // specialUse: this is a diagnostic harness, not one of the predefined
         // FGS categories. The subtype string is declared in the manifest.
+        ticker?.cancel()
+        if (isCountdownMode(mode)) {
+            // A countdown is posted once here too. A service's notification
+            // has no tag, so the SuperX lanes go up untagged.
+            startForeground(
+                NOTIFICATION_ID,
+                buildCountdownNotification(this, mode, System.currentTimeMillis() + COUNTDOWN_MS),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+            return START_STICKY
+        }
         startForeground(
             NOTIFICATION_ID,
             buildTestNotification(this, 0, mode),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
 
-        ticker?.cancel()
         ticker = scope.launch {
             var progress = 0
             while (isActive) {
@@ -764,7 +778,9 @@ fun IslandCheckScreen(autoMode: String? = null) {
 
     // The progress bar does NOT animate itself — it holds whatever fraction was
     // last posted. So we repost every second to make "live" actually visible.
-    LaunchedEffect(testRunning) {
+    // Keyed on the mode too, so switching between a countdown and a progress
+    // lane starts or stops the re-posting.
+    LaunchedEffect(testRunning, mode) {
         if (!testRunning) return@LaunchedEffect
         // A countdown lane posts once and is left to tick on its own.
         if (isCountdownMode(mode)) return@LaunchedEffect

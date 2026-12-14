@@ -25,6 +25,8 @@ import org.json.JSONObject
 //   countdown      plain AOSP: chronometer + `when`, no short critical text
 //   superx         vivo OriginOS: the clock's `notification.superx.*` extras
 //   superx_ongoing the same, ongoing (not swipeable) but not promoted
+//   superx_promoted the same on an ongoing post that requests promotion, as an
+//                  app with an AOSP Live Update would first try it
 //   focus          Xiaomi HyperOS: the clock's `miui.focus.param` (焦點通知)
 //   oplus_capsule  OPPO ColorOS: the lite-OS `oplus.livealert.capsule` extra
 //
@@ -34,13 +36,18 @@ import org.json.JSONObject
 const val MODE_COUNTDOWN = "countdown"
 const val MODE_SUPERX = "superx"
 const val MODE_SUPERX_ONGOING = "superx_ongoing"
+const val MODE_SUPERX_PROMOTED = "superx_promoted"
 const val MODE_FOCUS = "focus"
 const val MODE_OPLUS_CAPSULE = "oplus_capsule"
 
-private val COUNTDOWN_MODES = setOf(MODE_COUNTDOWN, MODE_SUPERX, MODE_SUPERX_ONGOING, MODE_FOCUS, MODE_OPLUS_CAPSULE)
+private val COUNTDOWN_MODES = setOf(MODE_COUNTDOWN, MODE_SUPERX, MODE_SUPERX_ONGOING, MODE_SUPERX_PROMOTED, MODE_FOCUS, MODE_OPLUS_CAPSULE)
 
 /** Whether [mode] posts a countdown once, rather than a progress bar re-posted every second. */
 fun isCountdownMode(mode: String): Boolean = mode in COUNTDOWN_MODES
+
+/** Whether [mode] sends vivo's SuperX extras, which the vivo clock posts under [SUPERX_TAG]. */
+fun isSuperXMode(mode: String): Boolean =
+    mode == MODE_SUPERX || mode == MODE_SUPERX_ONGOING || mode == MODE_SUPERX_PROMOTED
 
 /** The vivo clock posts under this tag; SystemUI may key on it. */
 const val SUPERX_TAG = "VIVO_SUPERX_TAG"
@@ -87,6 +94,8 @@ fun buildCountdownNotification(context: Context, mode: String, endMs: Long): Not
         // SuperX's own pipeline, not AOSP's.
         MODE_SUPERX -> builder.setOngoing(false).addExtras(superXExtras(context, remaining))
         MODE_SUPERX_ONGOING -> builder.setOngoing(true)
+            .addExtras(superXExtras(context, remaining))
+        MODE_SUPERX_PROMOTED -> builder.setOngoing(true).setRequestPromotedOngoing(true)
             .addExtras(superXExtras(context, remaining))
         MODE_FOCUS -> builder.setOngoing(true).setRequestPromotedOngoing(true)
             .addExtras(focusExtras(context, endMs, remaining))

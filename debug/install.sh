@@ -17,6 +17,7 @@
 #                                      #    no short critical text
 #   ./debug/install.sh --superx        # ...the countdown with vivo SuperX extras
 #   ./debug/install.sh --superx-ongoing # ...the same, ongoing but not promoted
+#   ./debug/install.sh --superx-promoted # ...the same, ongoing and promoted
 #   ./debug/install.sh --focus         # ...the countdown with a Xiaomi focus notification
 #   ./debug/install.sh --oplus         # ...the countdown with OPPO's live alert capsule
 #   ./debug/install.sh --no-build      # skip gradle, install the existing APK
@@ -48,6 +49,7 @@ while (( $# )); do
     --countdown)   MODE="auto_countdown"; shift ;;
     --superx)      MODE="auto_superx";  shift ;;
     --superx-ongoing) MODE="auto_superx_ongoing"; shift ;;
+    --superx-promoted) MODE="auto_superx_promoted"; shift ;;
     --focus)       MODE="auto_focus";   shift ;;
     --oplus)       MODE="auto_oplus";   shift ;;
     --no-build)    BUILD="false";       shift ;;
